@@ -3,7 +3,7 @@
 <head>  
     <meta charset="UTF-8">  
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">  
-    <title>3. Şahıs Karakter Kontrolü - Çok Oyunculu Oda</title>  
+    <title>3. Şahıs Karakter Kontrolü - Multiplayer</title>  
     <style>  
         body { 
             margin: 0; 
@@ -16,29 +16,41 @@
         }  
         canvas { display: block; }  
         
-        /* Oda Linki Arayüzü */
-        #room-info {
+        /* Arayüz Paneli */
+        #ui-panel {
             position: absolute;
             top: 10px;
             left: 10px;
-            background: rgba(31, 40, 51, 0.85);
+            background: rgba(31, 40, 51, 0.9);
             color: #fff;
-            padding: 10px;
-            border-radius: 5px;
-            border: 1px solid #c5a059;
+            padding: 12px;
+            border-radius: 6px;
+            border: 2px solid #c5a059;
             z-index: 30;
             font-size: 12px;
-            max-width: 300px;
+            max-width: 280px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+        }
+        .status-badge {
+            background: #2f3640;
+            padding: 2px 6px;
+            border-radius: 3px;
+            color: #c5a059;
+            font-weight: bold;
         }
         #room-link {
             word-break: break-all;
-            color: #c5a059;
-            background: rgba(0,0,0,0.3);
-            padding: 5px;
+            color: #3498db;
+            background: rgba(0,0,0,0.4);
+            padding: 6px;
             display: block;
-            margin-top: 5px;
+            margin-top: 6px;
+            border-radius: 4px;
+            user-select: all;
+            -webkit-user-select: all;
         }
 
+        /* Butonlar */
         #wave-btn {
             position: absolute;
             bottom: 140px;
@@ -112,9 +124,10 @@
 </head>  
 <body>  
 
-<div id="room-info">
-    Oda Bağlantısı (Arkadaşlarına Gönder):
-    <span id="room-link">Yükleniyor...</span>
+<div id="ui-panel">
+    <div>Ağ Durumu: <span id="net-status" class="status-badge">Bağlanıyor...</span></div>
+    <div style="margin-top: 5px;">Oda Linki (Kopyala Arkadaşına At):</div>
+    <span id="room-link">Oluşturuluyor...</span>
 </div>
 
 <div id="joystick-container">
@@ -143,152 +156,133 @@
     controls.dampingFactor = 0.05;
     controls.enablePan = false; 
     controls.minDistance = 3; 
-    controls.maxDistance = 7; 
+    controls.maxDistance = 15; // Kameranın aşırı kilitlenmesini önlemek için esnetildi
 
     // IŞIKLANDIRMA  
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.45);  
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);  
     scene.add(ambientLight);  
     const mainLight = new THREE.DirectionalLight(0xffffff, 0.8);  
-    mainLight.position.set(5, 8, 5);  
+    mainLight.position.set(5, 10, 5);  
     scene.add(mainLight);  
-    const fillLight = new THREE.DirectionalLight(0x33bfff, 0.4);  
-    fillLight.position.set(-5, 3, -5);  
-    scene.add(fillLight);  
 
-    // ZEMİN  
-    const gridHelper = new THREE.GridHelper(80, 80, 0x4f5d75, 0x2d3748);  
+    // ZEMİN GRID  
+    const gridHelper = new THREE.GridHelper(100, 50, 0xc5a059, 0x2d3748);  
     scene.add(gridHelper);  
-    camera.position.set(0, 3.5, -4.5);
+    camera.position.set(0, 5, -8);
 
-    // --- 2. ÇOK OYUNCULU (P2P NETWORK) YÖNETİMİ ---
-    // URL'de oda kodu var mı bak, yoksa yeni oluştur
+    // --- 2. MULTIPLAYER (P2P NETWORK) AYARI ---
     const urlParams = new URLSearchParams(window.location.search);
     let roomToken = urlParams.get('room');
     if (!roomToken) {
         roomToken = Math.random().toString(36).substring(2, 9);
         window.history.pushState({}, '', `?room=${roomToken}`);
     }
+    
+    // Linki ekrana yazdır
     document.getElementById('room-link').innerText = window.location.href;
 
-    // Bugout P2P Ağı başlatılıyor (Her oda için benzersiz bir kanal ismi)
-    const bgt = new Bugout("game-room-" + roomToken);
-    const remotePlayers = {}; // Diğer oyuncuların modellerini tutacağımız obje
-
-    // Rastgele karakter rengi seçelim (Her giren farklı renkte görünsün)
+    let bgt = null;
+    const remotePlayers = {}; 
     const randomColors = [0xdcdde1, 0xe74c3c, 0x3498db, 0x2ecc71, 0xf1c40f, 0x9b59b6];
     const myColor = randomColors[Math.floor(Math.random() * randomColors.length)];
 
-    // MATERYAL YAPICI FONKSİYON
-    function getMaterials(colorHex) {
-        return {
-            body: new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.4 }),
-            joint: new THREE.MeshStandardMaterial({ color: 0x2f3640 }),
-            eye: new THREE.MeshStandardMaterial({ color: 0x191919 })
-        };
+    // Siyah ekranı önlemek için Bugout'u güvenli modda başlatıyoruz
+    try {
+        bgt = new Bugout("gameroom-" + roomToken);
+        document.getElementById('net-status').innerText = "Aktif (P2P)";
+        
+        bgt.on("message", (address, message) => {
+            if (address === bgt.address || !message || message.type !== "update") return;
+            
+            if (!remotePlayers[address]) {
+                remotePlayers[address] = createCharacterModel(message.color || 0xdcdde1);
+            }
+            
+            const rp = remotePlayers[address];
+            rp.targetPosition = new THREE.Vector3(message.x, message.y, message.z);
+            rp.targetRotation = message.ry;
+            rp.nextAnim = message.anim;
+            rp.lastUpdate = Date.now();
+        });
+    } catch(e) {
+        // Eğer yerelde (local) açıldığı için Bugout hata verirse oyunun çökmesini engelliyoruz
+        console.warn("P2P ağ servisi yerel dosya sisteminde başlatılamadı. İnternete yüklediğinde aktif olacaktır.");
+        document.getElementById('net-status').innerText = "Yerel Mod (Tekli)";
     }
 
-    // --- 3. MODEL İNŞA MOTORU ---
+    // --- 3. MODEL OLUŞTURUCU ---
     function createCharacterModel(colorHex) {
-        const mats = getMaterials(colorHex);
+        const bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.4 });
+        const jointMat = new THREE.MeshStandardMaterial({ color: 0x2f3640 });
+        const eyeMat = new THREE.MeshStandardMaterial({ color: 0x191919 });
+
         const group = new THREE.Group();  
 
-        const chestGeo = new THREE.CylinderGeometry(0.32, 0.23, 0.55, 16);  
-        const chest = new THREE.Mesh(chestGeo, mats.body);  
+        const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.23, 0.55, 16), bodyMat);  
         chest.position.y = 1.95;  
         group.add(chest);  
 
-        const abdomenGeo = new THREE.CylinderGeometry(0.22, 0.26, 0.35, 16);  
-        const abdomen = new THREE.Mesh(abdomenGeo, mats.body);  
+        const abdomen = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.35, 16), bodyMat);  
         abdomen.position.y = 1.55;  
         group.add(abdomen);  
 
-        const pelvisGeo = new THREE.CylinderGeometry(0.26, 0.22, 0.25, 16);  
-        const pelvis = new THREE.Mesh(pelvisGeo, mats.body);  
+        const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.22, 0.25, 16), bodyMat);  
         pelvis.position.y = 1.25;  
         group.add(pelvis);  
 
         const headGroup = new THREE.Group();  
         headGroup.position.y = 2.45;  
-        const headGeo = new THREE.SphereGeometry(0.22, 32, 32);  
-        const head = new THREE.Mesh(headGeo, mats.body);  
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 16), bodyMat);  
         head.scale.set(1, 1.15, 1);  
         headGroup.add(head);  
 
-        const eyeGeo = new THREE.SphereGeometry(0.025, 16, 16);  
-        const leftEye = new THREE.Mesh(eyeGeo, mats.eye); leftEye.position.set(-0.08, 0.05, 0.18);  
+        const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 8), eyeMat); leftEye.position.set(-0.08, 0.05, 0.18);  
         const rightEye = leftEye.clone(); rightEye.position.x = 0.08;  
         headGroup.add(leftEye, rightEye);  
-
-        const noseGeo = new THREE.ConeGeometry(0.025, 0.08, 4);  
-        const nose = new THREE.Mesh(noseGeo, mats.body); nose.position.set(0, -0.02, 0.21); nose.rotation.x = 0.2;  
-        headGroup.add(nose);  
         group.add(headGroup);  
 
         function buildArm(side) {  
             const armPivot = new THREE.Group();  
             armPivot.position.set(side === 'left' ? -0.42 : 0.42, 2.1, 0);  
-            const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.08, 16, 16), mats.joint);  
-            armPivot.add(shoulder);  
-            const bicep = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.4, 16), mats.body);  
-            bicep.position.y = -0.2;  
+            const bicep = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.4, 8), bodyMat); bicep.position.y = -0.2;  
             armPivot.add(bicep);  
-            const forearmGroup = new THREE.Group();  
-            forearmGroup.position.y = -0.4;  
-            const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 16), mats.joint);  
-            forearmGroup.add(elbow);  
-            const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.04, 0.4, 16), mats.body);  
-            forearm.position.y = -0.2;  
-            forearmGroup.add(forearm);  
-            armPivot.add(forearmGroup);  
+            const forearmGroup = new THREE.Group(); forearmGroup.position.y = -0.4;  
+            const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.04, 0.4, 8), bodyMat); forearm.position.y = -0.2;  
+            forearmGroup.add(forearm); armPivot.add(forearmGroup);  
             return { pivot: armPivot, elbow: forearmGroup };  
         }  
 
         function buildLeg(side) {  
             const legPivot = new THREE.Group();  
             legPivot.position.set(side === 'left' ? -0.15 : 0.15, 1.2, 0);  
-            const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.09, 0.5, 16), mats.body);  
-            thigh.position.y = -0.25;  
+            const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.09, 0.5, 8), bodyMat); thigh.position.y = -0.25;  
             legPivot.add(thigh);  
-            const shinGroup = new THREE.Group();  
-            shinGroup.position.y = -0.5;  
-            const knee = new THREE.Mesh(new THREE.SphereGeometry(0.08, 16, 16), mats.joint);  
-            shinGroup.add(knee);  
-            const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 0.5, 16), mats.body);  
-            shin.position.y = -0.25;  
-            shinGroup.add(shin);  
-            const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.2), mats.body);  
-            foot.position.set(0, -0.53, 0.05);  
-            shinGroup.add(foot);  
-            legPivot.add(shinGroup);  
+            const shinGroup = new THREE.Group(); shinGroup.position.y = -0.5;  
+            const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 0.5, 8), bodyMat); shin.position.y = -0.25;  
+            const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.2), bodyMat); foot.position.set(0, -0.53, 0.05);  
+            shinGroup.add(shin, foot); legPivot.add(shinGroup);  
             return { pivot: legPivot, knee: shinGroup };  
         }  
 
-        const leftArmComp = buildArm('left');  
-        const rightArmComp = buildArm('right');  
+        const leftArmComp = buildArm('left'); const rightArmComp = buildArm('right');  
         group.add(leftArmComp.pivot, rightArmComp.pivot);  
 
-        const leftLegComp = buildLeg('left');  
-        const rightLegComp = buildLeg('right');  
+        const leftLegComp = buildLeg('left'); const rightLegComp = buildLeg('right');  
         group.add(leftLegComp.pivot, rightLegComp.pivot);  
 
-        scene.add(group);
+        scene.add(group);  
 
         return {
-            root: group,
-            chest: chest,
-            headGroup: headGroup,
-            leftArm: leftArmComp,
-            rightArm: rightArmComp,
-            leftLeg: leftLegComp,
-            rightLeg: rightLegComp,
+            root: group, chest: chest, headGroup: headGroup,
+            leftArm: leftArmComp, rightArm: rightArmComp, leftLeg: leftLegComp, rightLeg: rightLegComp,
             animState: 'idle'
         };
     }
 
-    // Ana karakterimizi kendi seçtiğimiz renkle oluşturuyoruz
+    // Kendi karakterimiz
     const myPlayer = createCharacterModel(myColor);
 
-    // --- 4. GİRDİLER VE MOBİL BUTONLAR ---
+    // --- 4. HAREKET VE MOBİL GİRDİLER ---
     const keys = { w: false, a: false, s: false, d: false, shift: false };
     window.addEventListener('keydown', (e) => { const key = e.key.toLowerCase(); if (key === 'shift') keys.shift = true; if (keys.hasOwnProperty(key)) keys[key] = true; });
     window.addEventListener('keyup', (e) => { const key = e.key.toLowerCase(); if (key === 'shift') keys.shift = false; if (keys.hasOwnProperty(key)) keys[key] = false; });
@@ -299,11 +293,9 @@
     const waveBtn = document.getElementById('wave-btn');
 
     let joystickVector = new THREE.Vector2(0, 0);
-    let joystickTouchId = null; 
-    let isSprinting = false;
-    let isWaving = false;
+    let joystickTouchId = null; let isSprinting = false; let isWaving = false;
 
-    joystickContainer.addEventListener('touchstart', (e) => { if (joystickTouchId !== null) return; const touch = e.changedTouches[0]; joystickTouchId = touch.identifier; handleJoystickCalc(touch); }, {passive: false});
+    joystickContainer.addEventListener('touchstart', (e) => { if (joystickTouchId !== null) return; const touch = e.changedTouches[0]; joystickTouchId = touch.identifier; handleJoystickCalc(touch); });
     window.addEventListener('touchmove', (e) => { if (joystickTouchId === null) return; for (let i = 0; i < e.touches.length; i++) { if (e.touches[i].identifier === joystickTouchId) { handleJoystickCalc(e.touches[i]); break; } } }, {passive: false});
     window.addEventListener('touchend', (e) => { if (joystickTouchId === null) return; for (let i = 0; i < e.changedTouches.length; i++) { if (e.changedTouches[i].identifier === joystickTouchId) { joystickTouchId = null; joystickKnob.style.transform = `translate(0px, 0px)`; joystickVector.set(0, 0); break; } } });
 
@@ -311,17 +303,16 @@
         const rect = joystickContainer.getBoundingClientRect();
         const centerX = rect.left + rect.width / 2; const centerY = rect.top + rect.height / 2;
         let deltaX = touch.clientX - centerX; let deltaY = touch.clientY - centerY;
-        const distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-        const maxRadius = rect.width / 2;
+        const distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY); const maxRadius = rect.width / 2;
         if (distance > maxRadius) { deltaX = (deltaX / distance) * maxRadius; deltaY = (deltaY / distance) * maxRadius; }
         joystickKnob.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
         joystickVector.x = -(deltaX / maxRadius); joystickVector.y = -(deltaY / maxRadius);
     }
 
-    sprintBtn.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); isSprinting = !isSprinting; sprintBtn.classList.toggle('active', isSprinting); });
-    waveBtn.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); isWaving = !isWaving; waveBtn.classList.toggle('active', isWaving); });
+    sprintBtn.addEventListener('touchstart', (e) => { e.preventDefault(); isSprinting = !isSprinting; sprintBtn.classList.toggle('active', isSprinting); });
+    waveBtn.addEventListener('touchstart', (e) => { e.preventDefault(); isWaving = !isWaving; waveBtn.classList.toggle('active', isWaving); });
 
-    // ANİMASYON MATEMATİK MOTORU (Hem biz hem diğer oyuncular için ortak çalışır)
+    // --- 5. ANİMASYON MOTORU ---
     function animateJoints(player, animName, t) {
         if (player.animState !== animName) {
             player.animState = animName;
@@ -366,56 +357,16 @@
 
     const movementSpeed = { walk: 2.3, run: 5.8 };
     const rotationSpeed = 7.0;
-
-    function updateThirdPersonCamera() {
-        const targetPos = new THREE.Vector3(myPlayer.root.position.x, myPlayer.root.position.y + 2, myPlayer.root.position.z);
-        controls.target.copy(targetPos);
-    }
-
-    // --- 5. NETWORK VERİ TRANSFERLERİ ---
-    // Bir oyuncu ağa mesaj attığında burası tetiklenir
-    bgt.on("message", (address, message) => {
-        // Eğer mesaj bizim kendi mesajımızsa veya boşsa dikkate alma
-        if (address === bgt.address || !message.type) return;
-
-        // Yeni bir oyuncu verisi geldiyse ve sahneye eklenmediyse, onu oluştur
-        if (!remotePlayers[address]) {
-            remotePlayers[address] = createCharacterModel(message.color || 0xdcdde1);
-        }
-
-        // Gelen verileri kaydet (Pozisyon, Rotasyon ve Animasyon)
-        if (message.type === "update") {
-            const rPlayer = remotePlayers[address];
-            rPlayer.targetPosition = new THREE.Vector3(message.x, message.y, message.z);
-            rPlayer.targetRotation = message.ry;
-            rPlayer.nextAnim = message.anim;
-        }
-    });
-
-    // Odadan çıkanları temizle
-    bgt.on("seen", (address) => { console.log("Yeni oyuncu katıldı:", address); });
-    // Belli süre veri göndermeyen (çıkan) oyuncuyu sil
-    setInterval(() => {
-        for (let addr in remotePlayers) {
-            // Basit bir timeout mekanizması yerine Bugout'un kendi bağlantı kontrolünü kullanabiliriz
-            // Ağda artık aktif olmayanları temizleme:
-            if (!bgt.peers[addr]) {
-                scene.remove(remotePlayers[addr].root);
-                delete remotePlayers[addr];
-            }
-        }
-    }, 5000);
-
     let clock = new THREE.Clock();  
     let lastNetworkSend = 0;
 
-    // --- 6. ANA OYUN DÖNGÜSÜ ---
+    // --- 6. ANA DÖNGÜ ---
     function animate() {  
         requestAnimationFrame(animate);  
         const delta = clock.getDelta();
         const t = clock.getElapsedTime();  
 
-        // --- KENDİ KARAKTERİMİZİN HAREKETİ ---
+        // Girdi Kontrolü
         let inputX = 0; let inputZ = 0;
         let hasInput = false; let runState = false;
 
@@ -430,69 +381,4 @@
         let myCurrentAnim = 'idle';
         if (hasInput) {
             const cameraDirection = new THREE.Vector3(); camera.getWorldDirection(cameraDirection); cameraDirection.y = 0; cameraDirection.normalize();
-            const cameraRight = new THREE.Vector3(); cameraRight.crossVectors(camera.up, cameraDirection).normalize();
-            const moveDirection = new THREE.Vector3(); moveDirection.addScaledVector(cameraDirection, inputZ); moveDirection.addScaledVector(cameraRight, inputX); moveDirection.normalize();
-
-            const currentMoveSpeed = runState ? movementSpeed.run : movementSpeed.walk;
-            myCurrentAnim = runState ? 'run' : 'walk';
-
-            myPlayer.root.position.addScaledVector(moveDirection, currentMoveSpeed * delta);
-
-            const targetRotation = Math.atan2(moveDirection.x, moveDirection.z);
-            let diff = targetRotation - myPlayer.root.rotation.y;
-            diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-            myPlayer.root.rotation.y += diff * rotationSpeed * delta;
-        } else {
-            myCurrentAnim = isWaving ? 'wave' : 'idle';
-        }
-
-        // Kendi animasyonlarımızı oynatıyoruz
-        animateJoints(myPlayer, myCurrentAnim, t);
-
-        // --- DİĞER OYUNCULARI GÜNCELLE (Yumuşak Geçiş / Interpolation) ---
-        for (let addr in remotePlayers) {
-            const rp = remotePlayers[addr];
-            if (rp.targetPosition) {
-                // Konumları direkt eşitlemek yerine %15 oranında yaklaştırarak kayma hissini azaltıyoruz
-                rp.root.position.lerp(rp.targetPosition, 0.15);
-            }
-            if (rp.targetRotation !== undefined) {
-                // Rotasyon yumuşatma
-                let diff = rp.targetRotation - rp.root.rotation.y;
-                diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-                rp.root.rotation.y += diff * 0.2;
-            }
-            if (rp.nextAnim) {
-                animateJoints(rp, rp.nextAnim, t);
-            }
-        }
-
-        // --- AĞA VERİ GÖNDERME (Saniyede 20 kere) ---
-        if (t - lastNetworkSend > 0.05) {
-            bgt.send({
-                type: "update",
-                x: myPlayer.root.position.x,
-                y: myPlayer.root.position.y,
-                z: myPlayer.root.position.z,
-                ry: myPlayer.root.position.y, // Karakter gövdesinin y rotasyonu
-                anim: myCurrentAnim,
-                color: myColor
-            });
-            lastNetworkSend = t;
-        }
-
-        updateThirdPersonCamera();
-        controls.update();  
-        renderer.render(scene, camera);  
-    }  
-
-    window.addEventListener('resize', () => {  
-        camera.aspect = window.innerWidth / window.innerHeight;  
-        camera.updateProjectionMatrix();  
-        renderer.setSize(window.innerWidth, window.innerHeight);  
-    });  
-
-    animate();  
-</script>
-</body>  
-</html>
+            const cameraRight = new THREE.Vector3(); cameraRight.cross
